@@ -1,0 +1,85 @@
+name: Model feed
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Audit catalogs or publish the reviewed revision"
+        type: choice
+        options: [discover, publish]
+        default: discover
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-feed-${{ inputs.operation || 'discover' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: xiaobaoaaaaaa/ZCode
+          ref: 4d0c01ca5428eab5f2f202181609a4d703fb3bae
+          path: client
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.14.0
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+        with:
+          version: 10.33.2
+          run_install: false
+      - name: Install build tools and verify model rules
+        run: |
+          cp ../model-feed.json config/provider/model-feed.json
+          pnpm --filter zcode --filter @zcode/provider-node... install --frozen-lockfile --ignore-scripts --child-concurrency=1
+          pnpm models:feed check
+      - if: inputs.operation != 'publish'
+        run: pnpm models:feed discover model-changes.json
+      - if: always() && inputs.operation != 'publish' && hashFiles('client/model-changes.json') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: model-changes
+          path: client/model-changes.json
+          retention-days: 14
+      - if: inputs.operation == 'publish'
+        run: pnpm test:engineering scripts/test/model-feed.test.mjs
+      - if: inputs.operation == 'publish'
+        name: Sign and verify the release
+        env:
+          ZCODE_MODEL_SIGNING_KEY: ${{ secrets.ZCODE_MODEL_SIGNING_KEY }}
+          ZCODE_MODEL_MANIFEST_URL: ${{ vars.ZCODE_MODEL_MANIFEST_URL }}
+        run: node --import tsx scripts/model-feed.mjs publish "$RUNNER_TEMP/model-feed"
+      - if: inputs.operation == 'publish'
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: ${{ runner.temp }}/model-feed
+
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'publish'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy signed configuration
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
